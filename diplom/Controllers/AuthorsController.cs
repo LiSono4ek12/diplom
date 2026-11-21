@@ -37,7 +37,7 @@ public class AuthorsController : ControllerBase
     {
         var author = await _context.Authors.FindAsync(id);
         if (author == null)
-            return NotFound("Автор не найден");
+            return NotFound("Author not found");
 
         return new AuthorDto
         {
@@ -49,7 +49,7 @@ public class AuthorsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<AuthorDto>> CreateAuthor([FromBody] CreateAuthorDto dto)
     {
         var author = new Author
@@ -72,12 +72,12 @@ public class AuthorsController : ControllerBase
     }
 
     [HttpPut("{id}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> UpdateAuthor(int id, [FromBody] CreateAuthorDto dto)
     {
         var author = await _context.Authors.FindAsync(id);
         if (author == null)
-            return NotFound("Автор не найден");
+            return NotFound("Author not found");
 
         author.FirstName = dto.FirstName;
         author.LastName = dto.LastName;
@@ -88,12 +88,12 @@ public class AuthorsController : ControllerBase
     }
 
     [HttpDelete("{id}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> DeleteAuthor(int id)
     {
         var author = await _context.Authors.FindAsync(id);
         if (author == null)
-            return NotFound("Автор не найден");
+            return NotFound("Author not found");
 
         _context.Authors.Remove(author);
         await _context.SaveChangesAsync();

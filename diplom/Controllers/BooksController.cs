@@ -18,29 +18,55 @@ public class BooksController : ControllerBase
         _context = context;
     }
 
+    [HttpGet("price-range")]
+    public async Task<ActionResult<object>> GetPriceRange()
+    {
+        if (!await _context.Books.AnyAsync())
+            return Ok(new { minPrice = 0m, maxPrice = 0m });
+
+        var minPrice = await _context.Books.MinAsync(b => b.Price);
+        var maxPrice = await _context.Books.MaxAsync(b => b.Price);
+
+        return Ok(new { minPrice, maxPrice });
+    }
+
     [HttpGet]
     public async Task<ActionResult<object>> GetBooks(
         [FromQuery] int? categoryId,
         [FromQuery] int? authorId,
         [FromQuery] string? searchTerm,
-        [FromQuery] string? sortBy, // "price_asc", "price_desc", "title"
+        [FromQuery] decimal? minPrice,
+        [FromQuery] decimal? maxPrice,
+        [FromQuery] string? sortBy,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 10)
     {
+        if (page < 1 || pageSize < 1 || pageSize > 100)
+            return BadRequest(new { message = "Invalid pagination parameters" });
+
+        if ((minPrice.HasValue && minPrice.Value < 0) || (maxPrice.HasValue && maxPrice.Value < 0))
+            return BadRequest(new { message = "Price cannot be negative" });
+
+        if (minPrice.HasValue && maxPrice.HasValue && minPrice.Value > maxPrice.Value)
+            return BadRequest(new { message = "minPrice cannot be greater than maxPrice" });
+
         var query = _context.Books
             .Include(b => b.Category)
             .Include(b => b.Author)
             .AsQueryable();
 
-        // Фильтрация по категории
         if (categoryId.HasValue)
             query = query.Where(b => b.CategoryId == categoryId.Value);
 
-        // Фильтрация по автору
         if (authorId.HasValue)
             query = query.Where(b => b.AuthorId == authorId.Value);
 
-        // Поиск по названию, описанию или имени/фамилии автора
+        if (minPrice.HasValue)
+            query = query.Where(b => b.Price >= minPrice.Value);
+
+        if (maxPrice.HasValue)
+            query = query.Where(b => b.Price <= maxPrice.Value);
+
         if (!string.IsNullOrWhiteSpace(searchTerm))
         {
             var term = searchTerm.ToLower();
@@ -50,7 +76,6 @@ public class BooksController : ControllerBase
                 (b.Author != null && (b.Author.FirstName.ToLower().Contains(term) || b.Author.LastName.ToLower().Contains(term))));
         }
 
-        // Сортировка
         query = sortBy?.ToLower() switch
         {
             "price_asc" => query.OrderBy(b => b.Price),
@@ -59,7 +84,6 @@ public class BooksController : ControllerBase
             _ => query.OrderByDescending(b => b.Id)
         };
 
-        // Пагинация
         var totalItems = await query.CountAsync();
         var books = await query
             .Skip((page - 1) * pageSize)
@@ -98,7 +122,7 @@ public class BooksController : ControllerBase
             .FirstOrDefaultAsync(b => b.Id == id);
 
         if (book == null)
-            return NotFound("Книга не найдена");
+            return NotFound(new { message = "Book not found" });
 
         return new BookDto
         {
@@ -116,16 +140,16 @@ public class BooksController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<BookDto>> CreateBook([FromBody] CreateBookDto dto)
     {
         var categoryExists = await _context.Categories.AnyAsync(c => c.Id == dto.CategoryId);
         if (!categoryExists)
-            return BadRequest("Указанная категория не существует");
+            return BadRequest(new { message = "Category does not exist" });
 
         var authorExists = await _context.Authors.AnyAsync(a => a.Id == dto.AuthorId);
         if (!authorExists)
-            return BadRequest("Указанный автор не существует");
+            return BadRequest(new { message = "Author does not exist" });
 
         var book = new Book
         {
@@ -145,12 +169,12 @@ public class BooksController : ControllerBase
     }
 
     [HttpPut("{id}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> UpdateBook(int id, [FromBody] CreateBookDto dto)
     {
         var book = await _context.Books.FindAsync(id);
         if (book == null)
-            return NotFound("Книга не найдена");
+            return NotFound(new { message = "Book not found" });
 
         book.Title = dto.Title;
         book.Description = dto.Description;
@@ -165,12 +189,12 @@ public class BooksController : ControllerBase
     }
 
     [HttpDelete("{id}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> DeleteBook(int id)
     {
         var book = await _context.Books.FindAsync(id);
         if (book == null)
-            return NotFound("Книга не найдена");
+            return NotFound(new { message = "Book not found" });
 
         _context.Books.Remove(book);
         await _context.SaveChangesAsync();

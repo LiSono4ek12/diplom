@@ -1,6 +1,6 @@
 using Api.Repositories;
-using Api.Services;
 using diplom.Data;
+using diplom.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -107,6 +107,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+app.UseStaticFiles();
 
 // Важно соблюдать порядок подключения Middleware:
 app.UseCors("AllowFrontend");   // 1. Разрешаем Cross-Origin запросы

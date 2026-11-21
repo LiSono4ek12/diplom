@@ -1,7 +1,7 @@
 ﻿using System.Security.Claims;
 using diplom.Models;
 
-namespace Api.Services;
+namespace diplom.Services;
 
 public interface IJwtTokenService
 {

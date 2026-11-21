@@ -36,7 +36,7 @@ public class CategoriesController : ControllerBase
     {
         var category = await _context.Categories.FindAsync(id);
         if (category == null)
-            return NotFound("Категория не найдена");
+            return NotFound("Category not found");
 
         return new CategoryDto
         {
@@ -47,7 +47,7 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<CategoryDto>> CreateCategory([FromBody] CreateCategoryDto dto)
     {
         var category = new Category
@@ -68,12 +68,12 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpPut("{id}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> UpdateCategory(int id, [FromBody] CreateCategoryDto dto)
     {
         var category = await _context.Categories.FindAsync(id);
         if (category == null)
-            return NotFound("Категория не найдена");
+            return NotFound("Category not found");
 
         category.Name = dto.Name;
         category.Description = dto.Description;
@@ -83,12 +83,12 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpDelete("{id}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> DeleteCategory(int id)
     {
         var category = await _context.Categories.FindAsync(id);
         if (category == null)
-            return NotFound("Категория не найдена");
+            return NotFound("Category not found");
 
         _context.Categories.Remove(category);
         await _context.SaveChangesAsync();

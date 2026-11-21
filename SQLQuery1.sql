@@ -1,0 +1,1 @@
+﻿UPDATE Users SET Role = 'Admin', EmailConfirmed = 1 WHERE Email = 'cherepskiletevich@gmail.com';
