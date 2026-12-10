@@ -1,6 +1,5 @@
 ﻿namespace diplom.DTOs;
 
-// DTOs Корзины
 public class CartItemDto
 {
     public int Id { get; set; }
@@ -22,20 +21,14 @@ public class UpdateCartQuantityDto
     public int Quantity { get; set; }
 }
 
-// DTOs Заказов
-public class CreateOrderDto
-{
-    public string ShippingAddress { get; set; } = string.Empty;
-}
-
 public class CheckoutDto
 {
     public string ShippingAddress { get; set; } = string.Empty;
 }
 
-public class ConfirmPaymentDto
+public class ConfirmStripePaymentDto
 {
-    public string? PaymentId { get; set; }
+    public string? SessionId { get; set; }
 }
 
 public class StockShortageDto
@@ -62,6 +55,9 @@ public class OrderDto
     public decimal TotalAmount { get; set; }
     public string Status { get; set; } = string.Empty;
     public string ShippingAddress { get; set; } = string.Empty;
+    public string? StripeSessionId { get; set; }
     public string? PaymentId { get; set; }
+    public DateTime PaymentExpiresAt { get; set; }
+    public DateTime? PaidAt { get; set; }
     public List<OrderItemDto> Items { get; set; } = new();
 }

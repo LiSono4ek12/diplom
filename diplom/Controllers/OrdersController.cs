@@ -2,9 +2,11 @@
 using diplom.Data;
 using diplom.DTOs;
 using diplom.Models;
+using diplom.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Stripe.Checkout;
 
 namespace diplom.Controllers;
 
@@ -15,11 +17,16 @@ public class OrdersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly IConfiguration _configuration;
+    private readonly IOrderPaymentService _paymentService;
 
-    public OrdersController(AppDbContext context, IConfiguration configuration)
+    public OrdersController(
+        AppDbContext context,
+        IConfiguration configuration,
+        IOrderPaymentService paymentService)
     {
         _context = context;
         _configuration = configuration;
+        _paymentService = paymentService;
     }
 
     private bool TryGetUserId(out Guid userId)
@@ -46,6 +53,10 @@ public class OrdersController : ControllerBase
                 TotalAmount = o.TotalAmount,
                 Status = o.Status.ToString(),
                 ShippingAddress = o.ShippingAddress,
+                StripeSessionId = o.StripeSessionId,
+                PaymentId = o.PaymentId,
+                PaymentExpiresAt = o.PaymentExpiresAt,
+                PaidAt = o.PaidAt,
                 Items = o.OrderItems.Select(oi => new OrderItemDto
                 {
                     BookId = oi.BookId,
@@ -79,7 +90,6 @@ public class OrdersController : ControllerBase
         {
             await using var transaction = await _context.Database.BeginTransactionAsync();
 
-            // Сортуємо за BookId, щоб при одночасних замовленнях кількох книжок не виникав deadlock
             var cartItems = await _context.CartItems
                 .Include(c => c.Book)
                 .Where(c => c.UserId == userId)
@@ -100,10 +110,12 @@ public class OrdersController : ControllerBase
             decimal totalAmount = 0;
             var orderItems = new List<OrderItem>();
             var shortages = new List<StockShortageDto>();
+            var stripeLineItems = new List<SessionLineItemOptions>();
+            var currency = (_configuration["Stripe:Currency"] ?? "uah").ToLowerInvariant();
 
             foreach (var item in cartItems)
             {
-                if (item.Quantity <= 0 || item.Book == null || item.Book.Price < 0)
+                if (item.Quantity <= 0 || item.Book == null || item.Book.Price <= 0)
                 {
                     await transaction.RollbackAsync();
                     actionResult = BadRequest(new
@@ -114,8 +126,7 @@ public class OrdersController : ControllerBase
                     return;
                 }
 
-                // Атомарне списання на рівні SQL Server із блокуванням рядка:
-                // якщо залишився 1 примірник, другий паралельний запит отримає rowsAffected == 0
+                // Повторна атомарна перевірка та резервування залишку під час оформлення
                 var rowsAffected = await _context.Database.ExecuteSqlInterpolatedAsync(
                     $"UPDATE Books SET StockQuantity = StockQuantity - {item.Quantity} WHERE Id = {item.BookId} AND StockQuantity >= {item.Quantity}");
 
@@ -146,10 +157,22 @@ public class OrdersController : ControllerBase
                     Quantity = item.Quantity,
                     UnitPrice = unitPrice
                 });
+
+                stripeLineItems.Add(new SessionLineItemOptions
+                {
+                    Quantity = item.Quantity,
+                    PriceData = new SessionLineItemPriceDataOptions
+                    {
+                        Currency = currency,
+                        UnitAmount = (long)Math.Round(unitPrice * 100m, MidpointRounding.AwayFromZero),
+                        ProductData = new SessionLineItemPriceDataProductDataOptions
+                        {
+                            Name = item.Book.Title
+                        }
+                    }
+                });
             }
 
-            // Якщо хоча б однієї книжки не вистачило — відкочуємо всю транзакцію,
-            // кошик не змінюється, списані залишки інших позицій повертаються
             if (shortages.Any())
             {
                 await transaction.RollbackAsync();
@@ -162,7 +185,9 @@ public class OrdersController : ControllerBase
                 return;
             }
 
-            var paymentId = $"PAY-{Guid.NewGuid():N}";
+            // Stripe вимагає мінімум 30 хвилин для ExpiresAt сесії
+            var expiresAt = DateTime.UtcNow.AddMinutes(30);
+
             var order = new Order
             {
                 UserId = userId,
@@ -170,28 +195,120 @@ public class OrdersController : ControllerBase
                 TotalAmount = totalAmount,
                 Status = OrderStatus.Pending,
                 ShippingAddress = dto.ShippingAddress.Trim(),
-                PaymentId = paymentId,
+                PaymentExpiresAt = expiresAt,
                 OrderItems = orderItems
             };
 
             _context.Orders.Add(order);
             _context.CartItems.RemoveRange(cartItems);
             await _context.SaveChangesAsync();
-            await transaction.CommitAsync();
 
             var frontendUrl = (_configuration["FrontendUrl"] ?? "http://localhost:3000").TrimEnd('/');
-            var paymentUrl = $"{frontendUrl}/payment/{order.Id}?paymentId={paymentId}";
+            var userEmail = User.FindFirstValue(ClaimTypes.Email);
+
+            var sessionOptions = new SessionCreateOptions
+            {
+                Mode = "payment",
+                LineItems = stripeLineItems,
+                ClientReferenceId = order.Id.ToString(),
+                CustomerEmail = userEmail,
+                ExpiresAt = expiresAt,
+                Metadata = new Dictionary<string, string>
+                {
+                    { "orderId", order.Id.ToString() }
+                },
+                SuccessUrl = $"{frontendUrl}/payment/success?orderId={order.Id}&session_id={{CHECKOUT_SESSION_ID}}",
+                CancelUrl = $"{frontendUrl}/payment/cancel?orderId={order.Id}"
+            };
+
+            var sessionService = new SessionService();
+            var session = await sessionService.CreateAsync(sessionOptions);
+
+            order.StripeSessionId = session.Id;
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             actionResult = Ok(new
             {
                 OrderId = order.Id,
                 order.TotalAmount,
                 Status = order.Status.ToString(),
-                order.PaymentId,
-                PaymentUrl = paymentUrl
+                ExpiresAt = order.PaymentExpiresAt,
+                StripeSessionId = session.Id,
+                PaymentUrl = session.Url
             });
         });
 
         return actionResult!;
+    }
+
+    [HttpPost("{id:int}/confirm-payment")]
+    public async Task<IActionResult> ConfirmPayment(int id, [FromBody] ConfirmStripePaymentDto? dto)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
+
+        var belongsToUser = await _context.Orders
+            .AsNoTracking()
+            .AnyAsync(o => o.Id == id && o.UserId == userId);
+
+        if (!belongsToUser)
+            return NotFound(new { message = "Замовлення не знайдено" });
+
+        var result = await _paymentService.ConfirmOrderPaymentAsync(id, dto?.SessionId);
+        if (!result.Success)
+            return BadRequest(new { message = result.Message });
+
+        return Ok(new
+        {
+            orderId = id,
+            status = OrderStatus.Paid.ToString(),
+            alreadyPaid = result.AlreadyPaid,
+            message = result.Message
+        });
+    }
+
+    [HttpPost("{id:int}/cancel")]
+    public async Task<IActionResult> CancelOrder(int id)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
+
+        var order = await _context.Orders
+            .AsNoTracking()
+            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+
+        if (order == null)
+            return NotFound(new { message = "Замовлення не знайдено" });
+
+        if (order.Status == OrderStatus.Cancelled)
+            return Ok(new { orderId = id, status = OrderStatus.Cancelled.ToString(), message = "Замовлення вже скасовано" });
+
+        if (order.Status != OrderStatus.Pending)
+            return BadRequest(new { message = $"Неможливо скасувати замовлення у статусі {order.Status}" });
+
+        var released = await _paymentService.ReleaseOrderStockAsync(id, OrderStatus.Cancelled);
+        if (!released)
+            return BadRequest(new { message = "Не вдалося скасувати замовлення" });
+
+        if (!string.IsNullOrWhiteSpace(order.StripeSessionId))
+        {
+            try
+            {
+                var sessionService = new SessionService();
+                await sessionService.ExpireAsync(order.StripeSessionId);
+            }
+            catch
+            {
+                // Сесія в Stripe вже закрита
+            }
+        }
+
+        return Ok(new
+        {
+            orderId = id,
+            status = OrderStatus.Cancelled.ToString(),
+            message = "Замовлення скасовано, зарезервовані книжки повернуто у продаж"
+        });
     }
 }

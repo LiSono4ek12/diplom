@@ -1,10 +1,13 @@
-﻿using Api.DTOs;
+﻿using System.Security.Claims;
+using Api.DTOs;
 using Api.Repositories;
+using diplom.Data;
 using diplom.DTOs;
+using diplom.Models;
 using diplom.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
 
 namespace diplom.Controllers;
 
@@ -15,12 +18,18 @@ public class AccountController : ControllerBase
     private readonly IAuthService _authService;
     private readonly IUserRepository _userRepository;
     private readonly IWebHostEnvironment _env;
+    private readonly AppDbContext _context;
 
-    public AccountController(IAuthService authService, IUserRepository userRepository, IWebHostEnvironment env)
+    public AccountController(
+        IAuthService authService,
+        IUserRepository userRepository,
+        IWebHostEnvironment env,
+        AppDbContext context)
     {
         _authService = authService;
         _userRepository = userRepository;
         _env = env;
+        _context = context;
     }
 
     [HttpPost("register")]
@@ -234,5 +243,38 @@ public class AccountController : ControllerBase
         await _userRepository.UpdateAsync(user);
 
         return Ok(new { message = "Password changed successfully" });
+    }
+
+    [HttpPut("users/{targetUserId:guid}/role")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> SetUserRole(Guid targetUserId, [FromBody] SetRoleDto dto)
+    {
+        var allowedRoles = new[] { "User", "Author", "Admin" };
+        if (!allowedRoles.Contains(dto.Role))
+            return BadRequest(new { message = "Invalid role. Allowed: User, Author, Admin" });
+
+        var user = await _userRepository.GetByIdAsync(targetUserId);
+        if (user == null)
+            return NotFound(new { message = "User not found" });
+
+        user.Role = dto.Role;
+        await _userRepository.UpdateAsync(user);
+
+        if (dto.Role == "Author")
+        {
+            var hasAuthorProfile = await _context.Authors.AnyAsync(a => a.UserId == user.Id);
+            if (!hasAuthorProfile)
+            {
+                _context.Authors.Add(new Author
+                {
+                    FirstName = user.FirstName ?? string.Empty,
+                    LastName = user.LastName ?? string.Empty,
+                    UserId = user.Id
+                });
+                await _context.SaveChangesAsync();
+            }
+        }
+
+        return Ok(new { message = $"Role updated to {dto.Role}", userId = user.Id, role = user.Role });
     }
 }

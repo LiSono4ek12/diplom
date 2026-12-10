@@ -20,20 +20,21 @@ public class CartController : ControllerBase
         _context = context;
     }
 
-    private Guid GetUserId()
+    private bool TryGetUserId(out Guid userId)
     {
         var userIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        return Guid.Parse(userIdStr!);
+        return Guid.TryParse(userIdStr, out userId);
     }
 
     [HttpGet]
     public async Task<ActionResult<IEnumerable<CartItemDto>>> GetCart()
     {
-        var userId = GetUserId();
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
 
-        return await _context.CartItems
-            .Where(c => c.UserId == userId)
+        var items = await _context.CartItems
             .Include(c => c.Book)
+            .Where(c => c.UserId == userId)
             .Select(c => new CartItemDto
             {
                 Id = c.Id,
@@ -43,77 +44,113 @@ public class CartController : ControllerBase
                 Quantity = c.Quantity
             })
             .ToListAsync();
+
+        return Ok(items);
     }
 
     [HttpPost]
     public async Task<IActionResult> AddToCart([FromBody] AddToCartDto dto)
     {
-        var userId = GetUserId();
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
+
+        if (dto.Quantity <= 0)
+            return BadRequest(new { code = "INVALID_QUANTITY", message = "Кількість має бути більшою за 0" });
 
         var book = await _context.Books.FindAsync(dto.BookId);
         if (book == null)
-            return NotFound("Книга не найдена");
+            return NotFound(new { message = "Книжку не знайдено" });
 
-        var cartItem = await _context.CartItems
+        var existingItem = await _context.CartItems
             .FirstOrDefaultAsync(c => c.UserId == userId && c.BookId == dto.BookId);
 
-        if (cartItem != null)
+        var currentInCart = existingItem?.Quantity ?? 0;
+        var desiredTotal = currentInCart + dto.Quantity;
+
+        if (book.StockQuantity <= 0 || desiredTotal > book.StockQuantity)
         {
-            cartItem.Quantity += dto.Quantity;
+            return BadRequest(new
+            {
+                code = "INSUFFICIENT_STOCK",
+                message = book.StockQuantity <= 0
+                    ? "Книжки немає в наявності"
+                    : $"Доступно лише {book.StockQuantity} шт. (у кошику вже {currentInCart} шт.)",
+                bookId = book.Id,
+                requestedQuantity = desiredTotal,
+                availableStock = book.StockQuantity
+            });
+        }
+
+        if (existingItem != null)
+        {
+            existingItem.Quantity = desiredTotal;
         }
         else
         {
-            cartItem = new CartItem
+            _context.CartItems.Add(new CartItem
             {
                 UserId = userId,
                 BookId = dto.BookId,
                 Quantity = dto.Quantity
-            };
-            _context.CartItems.Add(cartItem);
+            });
         }
 
         await _context.SaveChangesAsync();
-        return Ok(new { message = "Товар добавлен в корзину" });
+        return Ok(new { message = "Книжку додано до кошика" });
     }
 
-    [HttpPut("{id}")]
+    [HttpPut("{id:int}")]
     public async Task<IActionResult> UpdateQuantity(int id, [FromBody] UpdateCartQuantityDto dto)
     {
-        var userId = GetUserId();
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
 
-        var cartItem = await _context.CartItems
+        var item = await _context.CartItems
+            .Include(c => c.Book)
             .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId);
 
-        if (cartItem == null)
-            return NotFound("Элемент корзины не найден");
+        if (item == null)
+            return NotFound(new { message = "Позицію в кошику не знайдено" });
 
         if (dto.Quantity <= 0)
         {
-            _context.CartItems.Remove(cartItem);
-        }
-        else
-        {
-            cartItem.Quantity = dto.Quantity;
+            _context.CartItems.Remove(item);
+            await _context.SaveChangesAsync();
+            return Ok(new { message = "Позицію видалено з кошика" });
         }
 
+        var availableStock = item.Book?.StockQuantity ?? 0;
+        if (dto.Quantity > availableStock)
+        {
+            return BadRequest(new
+            {
+                code = "INSUFFICIENT_STOCK",
+                message = $"Доступно лише {availableStock} шт.",
+                bookId = item.BookId,
+                requestedQuantity = dto.Quantity,
+                availableStock
+            });
+        }
+
+        item.Quantity = dto.Quantity;
         await _context.SaveChangesAsync();
-        return Ok(new { message = "Количество обновлено" });
+        return Ok(new { message = "Кількість оновлено" });
     }
 
-    [HttpDelete("{id}")]
-    public async Task<IActionResult> RemoveFromCart(int id)
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> RemoveItem(int id)
     {
-        var userId = GetUserId();
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
 
-        var cartItem = await _context.CartItems
+        var item = await _context.CartItems
             .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId);
 
-        if (cartItem == null)
-            return NotFound("Элемент корзины не найден");
+        if (item == null)
+            return NotFound(new { message = "Позицію не знайдено" });
 
-        _context.CartItems.Remove(cartItem);
+        _context.CartItems.Remove(item);
         await _context.SaveChangesAsync();
-
-        return Ok(new { message = "Товар удален из корзины" });
+        return NoContent();
     }
 }

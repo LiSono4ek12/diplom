@@ -11,3 +11,5 @@ public record RefreshTokenDto(string AccessToken, string RefreshToken);
 public record ForgotPasswordDto(string Email);
 
 public record ResetPasswordDto(string Email, string Token, string NewPassword);
+
+public class SetRoleDto { public string Role { get; set; } = string.Empty; }
