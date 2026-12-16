@@ -30,12 +30,35 @@ public class OrderExpirationBackgroundService : BackgroundService
 
                 var expiredOrders = await context.Orders
                     .AsNoTracking()
-                    .Where(o => o.Status == OrderStatus.Pending && o.PaymentExpiresAt <= DateTime.UtcNow)
+                    .Where(o => o.PaymentMethod == PaymentMethod.Stripe
+                                && o.Status == OrderStatus.Pending
+                                && o.PaymentExpiresAt != null
+                                && o.PaymentExpiresAt <= DateTime.UtcNow)
                     .Select(o => new { o.Id, o.StripeSessionId })
                     .ToListAsync(stoppingToken);
 
                 foreach (var order in expiredOrders)
                 {
+                    // Звірка зі Stripe перед скасуванням на випадок розбіжності статусів
+                    if (!string.IsNullOrWhiteSpace(order.StripeSessionId))
+                    {
+                        try
+                        {
+                            var sessionService = new SessionService();
+                            var session = await sessionService.GetAsync(order.StripeSessionId, cancellationToken: stoppingToken);
+                            if (session != null && string.Equals(session.PaymentStatus, "paid", StringComparison.OrdinalIgnoreCase))
+                            {
+                                await paymentService.ConfirmOrderPaymentAsync(order.Id, order.StripeSessionId);
+                                _logger.LogInformation("Reconciled Order #{OrderId} as Paid from Stripe before expiration.", order.Id);
+                                continue;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "Could not query Stripe session {SessionId} before expiring Order #{OrderId}", order.StripeSessionId, order.Id);
+                        }
+                    }
+
                     var released = await paymentService.ReleaseOrderStockAsync(order.Id, OrderStatus.Expired);
                     if (released)
                     {
@@ -50,7 +73,7 @@ public class OrderExpirationBackgroundService : BackgroundService
                             }
                             catch
                             {
-                                // Сессия в Stripe могла уже истечь автоматически
+                                // Сесія в Stripe вже закрита
                             }
                         }
                     }

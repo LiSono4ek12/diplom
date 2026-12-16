@@ -23,7 +23,9 @@ public class UpdateCartQuantityDto
 
 public class CheckoutDto
 {
-    public string ShippingAddress { get; set; } = string.Empty;
+    public int? SavedAddressId { get; set; }
+    public string? ShippingAddress { get; set; }
+    public string PaymentMethod { get; set; } = "Stripe"; // "Stripe" або "CashOnDelivery"
 }
 
 public class ConfirmStripePaymentDto
@@ -53,11 +55,12 @@ public class OrderDto
     public int Id { get; set; }
     public DateTime OrderDate { get; set; }
     public decimal TotalAmount { get; set; }
+    public string PaymentMethod { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public string ShippingAddress { get; set; } = string.Empty;
     public string? StripeSessionId { get; set; }
     public string? PaymentId { get; set; }
-    public DateTime PaymentExpiresAt { get; set; }
+    public DateTime? PaymentExpiresAt { get; set; }
     public DateTime? PaidAt { get; set; }
     public List<OrderItemDto> Items { get; set; } = new();
 }

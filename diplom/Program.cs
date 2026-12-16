@@ -104,6 +104,8 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+await DbInitializer.SeedAsync(app.Services);
+
 // Настройка Middleware Pipeline
 if (app.Environment.IsDevelopment())
 {

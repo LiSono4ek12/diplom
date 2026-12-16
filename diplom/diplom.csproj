@@ -7,6 +7,7 @@
 
 	  <NuGetAudit>false</NuGetAudit>
 	  <NoWarn>$(NoWarn);NU1901;NU1902;NU1903;NU1904</NoWarn>
+	  <UserSecretsId>929f9a36-a713-469b-ab3f-d5385d95a5e2</UserSecretsId>
   </PropertyGroup>
 
 	<ItemGroup>
